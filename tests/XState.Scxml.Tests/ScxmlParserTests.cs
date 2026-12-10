@@ -793,6 +793,25 @@ public class ScxmlParserTests
         Assert.False(ScxmlConverter.TryParseDelay("soon", out _));
     }
 
+    [Theory]
+    [InlineData("1m", 60000)]
+    [InlineData("1h10m10s", 4210000)]
+    [InlineData("PT1M30S", 90000)]
+    public void ParsesDurationShorthandAndIso8601Delays(string text, double milliseconds)
+    {
+        // v6 @xstate/scxml parses <send> delays with the core duration parser, shorthand included.
+        Assert.True(ScxmlConverter.TryParseDelay(text, out var delay));
+        Assert.Equal(milliseconds, delay.TotalMilliseconds);
+    }
+
+    [Theory]
+    [InlineData("s")]
+    [InlineData(".s")]
+    [InlineData("-1s")]
+    [InlineData("10s1m")]
+    public void RejectsDelaysWithoutDigitsOrOutOfOrder(string text) =>
+        Assert.False(ScxmlConverter.TryParseDelay(text, out _));
+
     // --- <script src> ---
 
     [Fact]

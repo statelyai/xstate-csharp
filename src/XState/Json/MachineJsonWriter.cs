@@ -345,7 +345,8 @@ internal static class MachineJsonWriter
             return Opaque();
         }
 
-        return JsonConfig.TryDuration(name, out var literal)
+        // Shorthand stays a string, so a delay named "1h10m" is not written as a number.
+        return JsonConfig.TryDuration(name, out var literal, allowShorthand: false)
             ? JsonValue.Create(literal.TotalMilliseconds)
             : JsonValue.Create(name)!;
     }

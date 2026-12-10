@@ -47,7 +47,9 @@ public sealed partial class StateMachine<TContext>
             // there is no portable name for what to re-create.
             if (child.Src is null && !invokedIds.Contains(child.Id) && !options.AllowInlineActors)
             {
-                throw new InvalidOperationException("An inline child actor cannot be persisted.");
+                throw new InvalidOperationException(
+                    "An inline child actor cannot be persisted. Register the actor logic with " +
+                    "Actor(\"key\", logic) on the machine builder and spawn it with SpawnAction(logic, Src: \"key\").");
             }
 
             var embed = options.EmbedChildren;

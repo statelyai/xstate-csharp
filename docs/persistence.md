@@ -251,7 +251,7 @@ throws `InvalidOperationException`. The host decides what to do with a snapshot 
 
 | Message | Cause |
 |---|---|
-| `An inline child actor cannot be persisted.` | A live child whose logic has no registered source key. |
+| `An inline child actor cannot be persisted. Register the actor logic …` | A live child whose logic has no registered source key. Register it with `Actor("key", logic)` and spawn it with `SpawnAction(logic, Src: "key")`. |
 | `Child 'w' has no persisted snapshot.` | Embedding was on and `ChildSnapshot` returned nothing. |
 | `Machine ID mismatch: …` | The snapshot names a different machine. |
 | `Persisted snapshot version 'x' does not match machine version 'y' …` | No `Migrate` was supplied. |

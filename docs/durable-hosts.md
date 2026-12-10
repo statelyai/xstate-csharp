@@ -178,7 +178,8 @@ to `LogicalTimer.ScheduledAt` — and hand it back on restore:
 timer with what is left (clamped at zero). `DurableExecution<TContext>.Restore` returns the same
 re-arms as effects, using `ScheduledAt` when present; use one or the other. Each re-armed effect carries the restored timer's
 occurrence, so the host echoes it as for any other scheduling. Without a `remainingDelay`, a timer carrying
-`ScheduledAt` re-arms with `ScheduledAt + Delay - now`; any other timer restarts from its full
+`ScheduledAt` re-arms with `ScheduledAt + Delay - now`, clamped at zero but not capped at the declared
+delay, so a host clock that is behind `ScheduledAt` keeps the deadline; any other timer restarts from its full
 declared delay on every restore, so a worker that crashes repeatedly would postpone it
 indefinitely.
 
