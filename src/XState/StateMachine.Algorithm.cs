@@ -415,33 +415,68 @@ public sealed partial class StateMachine<TContext>
     }
 
     /// <summary>Emits the <see cref="SpawnEffect"/>s for one node's <c>invoke</c>s, in document order.</summary>
-    private static void StartInvocations(Run run, StateNode<TContext> node, MachineEvent evt)
+    private static void StartInvocations(Run run, StateNode<TContext> node, MachineEvent evt) =>
+        ResolveInvocations(run, node, evt, ReserveInvocations(run, node));
+
+    /// <summary>
+    /// Emits one <see cref="SpawnEffect"/> per <c>invoke</c>, with its input still unresolved, so
+    /// the children are addressable from the state's entry actions. Returns each spawn's position
+    /// in <see cref="Run.Effects"/> for <see cref="ResolveInvocations"/>.
+    /// </summary>
+    private static List<(int Index, InvokeDefinition<TContext> Invoke)> ReserveInvocations(
+        Run run,
+        StateNode<TContext> node)
     {
+        var reserved = new List<(int, InvokeDefinition<TContext>)>();
+
         foreach (var invoke in node.Invokes)
         {
-            // The invoke's input resolver reads the *state* input of the state it belongs to and
-            // returns the *actor* input (stateUtils.ts:1904-1913).
-            var args = ArgsFor(run, evt, null, node.Id);
-            object? input;
-            try
-            {
-                input = invoke.InputResolver?.Invoke(args);
-            }
-            catch (SpawnAbortedException)
-            {
-                // The resolver refused the invocation: no child, no timeout (SCXML §6.4).
-                continue;
-            }
-
-            var spawned = (SpawnEffect)Emit(
+            Emit(
                 run,
                 new SpawnEffect(
                     invoke.Id,
                     invoke.Logic,
-                    input,
+                    null,
                     invoke.Src,
                     Incarnation: "",
                     SyncSnapshot: invoke.OnSnapshot.Count > 0));
+            reserved.Add((run.Effects.Count - 1, invoke));
+        }
+
+        return reserved;
+    }
+
+    /// <summary>
+    /// Resolves the input of each reserved spawn. Runs after the state's entry actions, so the
+    /// input resolver sees the context they produced (xstate v6 #5907).
+    /// </summary>
+    private static void ResolveInvocations(
+        Run run,
+        StateNode<TContext> node,
+        MachineEvent evt,
+        List<(int Index, InvokeDefinition<TContext> Invoke)> reserved)
+    {
+        var aborted = new List<int>();
+
+        foreach (var (index, invoke) in reserved)
+        {
+            var spawned = (SpawnEffect)run.Effects[index];
+
+            // The invoke's input resolver reads the *state* input of the state it belongs to and
+            // returns the *actor* input (stateUtils.ts `microstep`).
+            var args = ArgsFor(run, evt, null, node.Id);
+            try
+            {
+                run.Effects[index] = spawned with { Input = invoke.InputResolver?.Invoke(args) };
+            }
+            catch (SpawnAbortedException)
+            {
+                // The resolver refused the invocation: no child, no timeout (SCXML §6.4).
+                aborted.Add(index);
+                run.Children.RemoveAll(c => c.Id == spawned.Id && c.Incarnation == spawned.Incarnation);
+                run.DeferredStarts.Remove(spawned.Id);
+                continue;
+            }
 
             if (invoke.Timeout is null)
             {
@@ -455,6 +490,11 @@ public sealed partial class StateMachine<TContext>
                 new ActorTimeoutEvent(invoke.Id, spawned.Incarnation),
                 null,
                 invoke.Timeout.Resolve(args)));
+        }
+
+        for (var i = aborted.Count - 1; i >= 0; i--)
+        {
+            run.Effects.RemoveAt(aborted[i]);
         }
     }
 
@@ -482,6 +522,11 @@ public sealed partial class StateMachine<TContext>
         }
 
         var filtered = RemoveConflictingTransitions(transitions, run);
+
+        // Entry resolves transition domains from the history before this microstep's exits, and
+        // enters history targets from the history those exits record (stateUtils.ts
+        // `computeEntrySet`).
+        var domainHistory = run.History;
 
         if (!isInitial)
         {
@@ -514,7 +559,7 @@ public sealed partial class StateMachine<TContext>
             ApplyTransitionInput(run, transition, evt);
         }
 
-        EnterStates(run, filtered, evt, isInitial);
+        EnterStates(run, filtered, evt, isInitial, domainHistory);
     }
 
     private void ExitStates(Run run, List<TransitionDefinition<TContext>> transitions, MachineEvent evt)
@@ -836,7 +881,8 @@ public sealed partial class StateMachine<TContext>
         Run run,
         List<TransitionDefinition<TContext>> transitions,
         MachineEvent evt,
-        bool isInitial)
+        bool isInitial,
+        ImmutableDictionary<string, ImmutableArray<string>> domainHistory)
     {
         var statesToEnter = new HashSet<StateNode<TContext>>();
         var statesForDefaultEntry = new HashSet<StateNode<TContext>>();
@@ -899,16 +945,16 @@ public sealed partial class StateMachine<TContext>
                     var defaultTransition = ResolveHistoryDefaultTransition(node);
 
                     // The history state's default transition is *content* the parent runs when the
-                    // default is taken (xstate v6 `_historyDefaultTransition`,
-                    // stateUtils.ts:1740-1767): it is keyed by the history node's parent and the
-                    // parent joins `statesForDefaultEntry`, so the parent's own initial content
-                    // runs first and the history default's second.
+                    // default is taken (xstate v6 `_historyDefaultTransition`, stateUtils.ts
+                    // `computeEntrySet`): it is keyed by the history node's parent. The parent's
+                    // own initial transition runs only when it is the default selected here.
                     if (node.Parent is { } historyParent)
                     {
-                        statesForDefaultEntry.Add(historyParent);
-
-                        if (!ReferenceEquals(defaultTransition, historyParent.InitialTransition) &&
-                            defaultTransition.Actions.Count > 0)
+                        if (ReferenceEquals(defaultTransition, historyParent.InitialTransition))
+                        {
+                            statesForDefaultEntry.Add(historyParent);
+                        }
+                        else if (defaultTransition.Actions.Count > 0)
                         {
                             if (!historyDefaults.TryGetValue(historyParent, out var list))
                             {
@@ -989,13 +1035,23 @@ public sealed partial class StateMachine<TContext>
                 continue;
             }
 
-            var domain = GetTransitionDomain(transition, run);
+            var domain = GetTransitionDomain(transition, domainHistory);
             var reenter = transition.Reenter;
             reenterCurrent = reenter;
 
             foreach (var targetNode in transition.Targets)
             {
+                // A descendant targeting the still-active root without `reenter` resets the root's
+                // children but leaves the root itself active: only its initial transition runs
+                // (stateUtils.ts `computeEntrySet`).
                 if (targetNode.Type is not StateNodeType.History &&
+                    ReferenceEquals(targetNode, domain) &&
+                    targetNode.Parent is null &&
+                    run.Nodes.Contains(targetNode))
+                {
+                    statesForDefaultEntry.Add(targetNode);
+                }
+                else if (targetNode.Type is not StateNodeType.History &&
                     (!ReferenceEquals(transition.Source, targetNode) ||
                      !ReferenceEquals(transition.Source, domain) ||
                      reenter))
@@ -1007,7 +1063,7 @@ public sealed partial class StateMachine<TContext>
                 AddDescendantStatesToEnter(targetNode);
             }
 
-            foreach (var s in GetEffectiveTargetStates(transition, run))
+            foreach (var s in GetEffectiveTargetStates(transition, run.History))
             {
                 var ancestors = ProperAncestors(s, domain);
                 if (domain?.Type is StateNodeType.Parallel)
@@ -1031,16 +1087,50 @@ public sealed partial class StateMachine<TContext>
             statesForDefaultEntry.Add(Root);
         }
 
+        // Default-entry content, in v6's order: the node's own initial transition first, then any
+        // history default transition rooted at this node (stateUtils.ts `microstep`).
+        void RunDefaultEntryContent(StateNode<TContext> node)
+        {
+            if (statesForDefaultEntry.Contains(node) && node.InitialTransition is { } initial)
+            {
+                ApplyTransitionInput(run, initial, evt, defaultEntry: true);
+                RunActions(run, initial.Actions, evt, node.Id);
+            }
+
+            if (historyDefaults.TryGetValue(node, out var defaults))
+            {
+                foreach (var defaultTransition in defaults)
+                {
+                    ApplyTransitionInput(run, defaultTransition, evt, defaultEntry: true);
+                    RunActions(run, defaultTransition.Actions, evt, node.Id);
+                }
+            }
+        }
+
         var completedNodes = new HashSet<StateNode<TContext>>();
 
-        foreach (var node in statesToEnter.OrderBy(n => n.Order))
+        // The root stays active when it only runs default-entry content (a root target without
+        // `reenter`, or a history default rooted at it): it is visited for that content, with no
+        // entry actions, invocations or timers (stateUtils.ts `microstep`, `defaultOnlyRoot`).
+        var defaultOnlyRoot =
+            (statesForDefaultEntry.Contains(Root) || historyDefaults.ContainsKey(Root)) &&
+            !statesToEnter.Contains(Root);
+
+        foreach (var node in statesToEnter.Concat(defaultOnlyRoot ? [Root] : []).OrderBy(n => n.Order))
         {
+            if (!statesToEnter.Contains(node))
+            {
+                RunDefaultEntryContent(node);
+                continue;
+            }
+
             run.Nodes.Add(node);
 
             // Invoked actors are spawned *before* the entry actions run (xstate v6 order), so
-            // an entry action can already address the child by id — unless the machine defers
-            // invocations to the end of the macrostep (SCXML order), in which case the node is
-            // only queued here.
+            // an entry action can already address the child by id, and their input is resolved
+            // *after*, so it sees the entry actions' context. A machine that defers invocations to
+            // the end of the macrostep (SCXML order) only queues the node here.
+            List<(int Index, InvokeDefinition<TContext> Invoke)>? reserved = null;
             if (DeferInvokes)
             {
                 if (node.Invokes.Count > 0)
@@ -1050,30 +1140,16 @@ public sealed partial class StateMachine<TContext>
             }
             else
             {
-                StartInvocations(run, node, evt);
+                reserved = ReserveInvocations(run, node);
             }
 
             RunActions(run, node.Entry, evt, node.Id);
 
-            if (statesForDefaultEntry.Contains(node))
+            if (reserved is not null)
             {
-                // Default-entry content, in v6's order: the node's own initial transition first,
-                // then any history default transition rooted at this node (stateUtils.ts:1963-1999).
-                if (node.InitialTransition is { } initial)
-                {
-                    ApplyTransitionInput(run, initial, evt, defaultEntry: true);
-                    RunActions(run, initial.Actions, evt, node.Id);
-                }
-
-                if (historyDefaults.TryGetValue(node, out var defaults))
-                {
-                    foreach (var defaultTransition in defaults)
-                    {
-                        ApplyTransitionInput(run, defaultTransition, evt, defaultEntry: true);
-                        RunActions(run, defaultTransition.Actions, evt, node.Id);
-                    }
-                }
+                ResolveInvocations(run, node, evt, reserved);
             }
+            RunDefaultEntryContent(node);
 
             // Delays resolve against the context the entry actions just produced (xstate v6 #5756);
             // cancel-on-exit order is unchanged.
@@ -1443,40 +1519,32 @@ public sealed partial class StateMachine<TContext>
 
     // --- Transition selection ---
 
+    /// <summary>
+    /// stateUtils.ts `selectEventTransitions`: each active leaf, in document order, searches
+    /// itself and then its ancestors for an enabled transition. A node already searched by an
+    /// earlier leaf is not searched again, so a shared ancestor's transition is selected once.
+    /// </summary>
     private List<TransitionDefinition<TContext>> SelectTransitions(Run run, MachineEvent evt)
     {
         var inPredicate = MakeInPredicate(run);
-        return TransitionNode(Root, run, evt, inPredicate) ?? [];
-    }
+        var transitions = new List<TransitionDefinition<TContext>>();
+        var checkedNodes = new HashSet<StateNode<TContext>>();
 
-    /// <summary>stateUtils.ts `transitionNode`: child transitions win over ancestors.</summary>
-    private List<TransitionDefinition<TContext>>? TransitionNode(
-        StateNode<TContext> node,
-        Run run,
-        MachineEvent evt,
-        Func<string, bool> inPredicate)
-    {
-        var activeChildren = node.Children.Where(run.Nodes.Contains).ToList();
-
-        if (activeChildren.Count > 0)
+        foreach (var leaf in run.Nodes
+                     .Where(n => !n.Children.Any(run.Nodes.Contains))
+                     .OrderBy(n => n.Order))
         {
-            var inner = new List<TransitionDefinition<TContext>>();
-            foreach (var child in activeChildren)
+            for (var node = leaf; node is not null && checkedNodes.Add(node); node = node.Parent)
             {
-                var result = TransitionNode(child, run, evt, inPredicate);
-                if (result is not null)
+                if (Next(node, run, evt, inPredicate) is { } selected)
                 {
-                    inner.AddRange(result);
+                    transitions.AddRange(selected);
+                    break;
                 }
-            }
-
-            if (inner.Count > 0)
-            {
-                return inner;
             }
         }
 
-        return Next(node, run, evt, inPredicate);
+        return transitions;
     }
 
     private static List<TransitionDefinition<TContext>>? Next(
@@ -1702,7 +1770,7 @@ public sealed partial class StateMachine<TContext>
                 continue;
             }
 
-            var domain = GetTransitionDomain(transition, run);
+            var domain = GetTransitionDomain(transition, run.History);
             var reenter = transition.Reenter;
 
             if (reenter && ReferenceEquals(transition.Source, domain))
@@ -1722,9 +1790,11 @@ public sealed partial class StateMachine<TContext>
         return [.. statesToExit];
     }
 
-    private StateNode<TContext>? GetTransitionDomain(TransitionDefinition<TContext> transition, Run run)
+    private StateNode<TContext>? GetTransitionDomain(
+        TransitionDefinition<TContext> transition,
+        ImmutableDictionary<string, ImmutableArray<string>> history)
     {
-        var targetStates = GetEffectiveTargetStates(transition, run);
+        var targetStates = GetEffectiveTargetStates(transition, history);
         var reenter = transition.Reenter;
 
         // An explicit domain (xstate v6 `_transitionDomain`, set by the SCXML compiler from
@@ -1769,6 +1839,16 @@ public sealed partial class StateMachine<TContext>
         {
             if (tail.All(sn => IsDescendant(sn, ancestor)))
             {
+                // SCXML includes the parallel state in the exit set when a transition crosses its
+                // regions, so the domain is its nearest compound ancestor (stateUtils.ts
+                // `getTransitionDomain`).
+                if (ancestor.Type is StateNodeType.Parallel &&
+                    ReferenceEquals(NarrowParallelDomain(ancestor, all), ancestor))
+                {
+                    return ProperAncestors(ancestor, null)
+                        .FirstOrDefault(parent => parent.Type is StateNodeType.Compound);
+                }
+
                 return reenter ? ancestor : NarrowParallelDomain(ancestor, targetStates);
             }
         }
@@ -1799,7 +1879,7 @@ public sealed partial class StateMachine<TContext>
 
     private List<StateNode<TContext>> GetEffectiveTargetStates(
         TransitionDefinition<TContext> transition,
-        Run run)
+        ImmutableDictionary<string, ImmutableArray<string>> history)
     {
         var result = new List<StateNode<TContext>>();
 
@@ -1814,7 +1894,7 @@ public sealed partial class StateMachine<TContext>
                 continue;
             }
 
-            if (run.History.TryGetValue(target.Id, out var recorded) && !recorded.IsDefaultOrEmpty)
+            if (history.TryGetValue(target.Id, out var recorded) && !recorded.IsDefaultOrEmpty)
             {
                 foreach (var node in NodesOf(recorded))
                 {
@@ -1826,7 +1906,7 @@ public sealed partial class StateMachine<TContext>
             }
             else
             {
-                foreach (var node in GetEffectiveTargetStates(ResolveHistoryDefaultTransition(target), run))
+                foreach (var node in GetEffectiveTargetStates(ResolveHistoryDefaultTransition(target), history))
                 {
                     if (!result.Contains(node))
                     {

@@ -180,6 +180,129 @@ public class ScxmlParserTests
         Assert.DoesNotContain(LogParamsOf(replayed.Effects), l => l.Label == "hist");
     }
 
+    [Fact]
+    public void HistoryDefaultContentRunsWithoutTheParentInitialContent()
+    {
+        var machine = Parse(
+            """
+            <state id="off">
+              <onexit><log label="off:exit"/></onexit>
+              <transition event="restore" target="h"><log label="restore"/></transition>
+            </state>
+            <state id="active">
+              <onentry><log label="active:entry"/></onentry>
+              <initial><transition target="b"><log label="initial"/></transition></initial>
+              <transition event="leave" target="off"/>
+              <history id="h" type="deep"><transition target="a"><log label="default"/></transition></history>
+              <state id="a"><onentry><log label="a:entry"/></onentry><transition event="next" target="b"/></state>
+              <state id="b"><onentry><log label="b:entry"/></onentry></state>
+            </state>
+            """,
+            "initial=\"off\"");
+
+        var restored = machine.Transition(machine.GetInitialState().State, Event("restore"));
+        Assert.Equal(
+            ["off:exit", "restore", "active:entry", "default", "a:entry"],
+            LogParamsOf(restored.Effects).Select(l => l.Label));
+
+        var left = machine.Transition(machine.Transition(restored.State, Event("next")).State, Event("leave"));
+        var replayed = machine.Transition(left.State, Event("restore"));
+        Assert.True(replayed.State.Matches("#b"));
+        Assert.Equal(
+            ["off:exit", "restore", "active:entry", "b:entry"],
+            LogParamsOf(replayed.Effects).Select(l => l.Label));
+    }
+
+    [Fact]
+    public void InitialContentRunsBeforeTheHistoryDefaultItSelects()
+    {
+        var machine = Parse(
+            """
+            <state id="parent">
+              <onentry><log label="parent:entry"/></onentry>
+              <initial><transition target="h"><log label="initial"/></transition></initial>
+              <history id="h"><transition target="child"><log label="history"/></transition></history>
+              <state id="child"><onentry><log label="child:entry"/></onentry></state>
+            </state>
+            """,
+            "initial=\"parent\"");
+
+        var initial = machine.GetInitialState();
+        Assert.True(initial.State.Matches("#child"));
+        Assert.Equal(
+            ["parent:entry", "initial", "history", "child:entry"],
+            LogParamsOf(initial.Effects).Select(l => l.Label));
+    }
+
+    [Fact]
+    public void InternalAndExternalResetsKeepTheScxmlEntryOrder()
+    {
+        var machine = Parse(
+            """
+            <state id="parent">
+              <onentry><log label="parent:entry"/></onentry>
+              <onexit><log label="parent:exit"/></onexit>
+              <initial><transition target="child"><log label="initial"/></transition></initial>
+              <transition event="internal_reset" type="internal" target="child"><log label="internal"/></transition>
+              <state id="child">
+                <onentry><log label="child:entry"/></onentry>
+                <onexit><log label="child:exit"/></onexit>
+                <transition event="external_reset" target="parent"><log label="external"/></transition>
+              </state>
+            </state>
+            """,
+            "initial=\"parent\"");
+
+        var start = machine.GetInitialState().State;
+
+        var internalReset = machine.Transition(start, Event("internal_reset"));
+        Assert.Equal(
+            ["child:exit", "internal", "child:entry"],
+            LogParamsOf(internalReset.Effects).Select(l => l.Label));
+
+        var externalReset = machine.Transition(internalReset.State, Event("external_reset"));
+        Assert.Equal(
+            ["child:exit", "parent:exit", "external", "parent:entry", "initial", "child:entry"],
+            LogParamsOf(externalReset.Effects).Select(l => l.Label));
+        Assert.True(externalReset.State.Matches("#child"));
+    }
+
+    [Fact]
+    public void ACrossRegionTransitionReentersTheParallelState()
+    {
+        var machine = Parse(
+            """
+            <parallel id="active">
+              <onentry><log label="active:entry"/></onentry>
+              <onexit><log label="active:exit"/></onexit>
+              <state id="left" initial="a">
+                <onentry><log label="left:entry"/></onentry>
+                <onexit><log label="left:exit"/></onexit>
+                <state id="a"><onentry><log label="a:entry"/></onentry><transition event="advance" target="b"/></state>
+                <state id="b"><onexit><log label="b:exit"/></onexit><transition event="cross" target="y"><log label="cross"/></transition></state>
+              </state>
+              <state id="right" initial="x">
+                <onentry><log label="right:entry"/></onentry>
+                <onexit><log label="right:exit"/></onexit>
+                <state id="x"><onexit><log label="x:exit"/></onexit></state>
+                <state id="y"><onentry><log label="y:entry"/></onentry></state>
+              </state>
+            </parallel>
+            """);
+
+        var advanced = machine.Transition(machine.GetInitialState().State, Event("advance"));
+        var crossed = machine.Transition(advanced.State, Event("cross"));
+
+        Assert.True(crossed.State.Matches("#a"));
+        Assert.True(crossed.State.Matches("#y"));
+        Assert.Equal(
+            [
+                "x:exit", "right:exit", "b:exit", "left:exit", "active:exit", "cross",
+                "active:entry", "left:entry", "a:entry", "right:entry", "y:entry"
+            ],
+            LogParamsOf(crossed.Effects).Select(l => l.Label));
+    }
+
     /// <summary>The <c>xstate.log</c> action effects of a transition, as their parameters.</summary>
     private static IEnumerable<LogParams> LogParamsOf(IEnumerable<Effect> effects) =>
         effects.OfType<ActionEffect>()
