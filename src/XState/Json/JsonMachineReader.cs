@@ -1003,23 +1003,20 @@ internal sealed class JsonMachineReader<TContext>
                 path = $"{path}.duration";
             }
 
-            _configDelays[entry.Name] = ReadDuration(value, path);
+            // v6 fc8933c: a saved delay value is not read as shorthand, so "5m" keeps its meaning.
+            _configDelays[entry.Name] = ReadDuration(value, path, allowShorthand: false);
         }
     }
 
     /// <summary>
-    /// A literal duration: milliseconds, "500ms"/"1.5s"/ISO-8601, or the name of a delay the
-    /// implementations provide. An expression has no evaluator here and is rejected.
+    /// A duration: milliseconds, the name of a delay the implementations or the config's
+    /// <c>delays</c> provide, or a duration string ("500ms", "1.5s", ISO-8601, "1h10m"). A
+    /// configured name takes precedence over parsing (v6 <c>resolveDelay</c>). An expression has
+    /// no evaluator here and is rejected.
     /// </summary>
-    private DelayRef<TContext> ReadDuration(JsonElement element, string path)
+    private DelayRef<TContext> ReadDuration(JsonElement element, string path, bool allowShorthand = true)
     {
         JsonConfig.RejectExpression(element, path, _machineId);
-
-        if (JsonConfig.TryDuration(element, out var literal))
-        {
-            return new DelayRef<TContext>(_ => literal, literal.TotalMilliseconds.ToString(
-                System.Globalization.CultureInfo.InvariantCulture));
-        }
 
         if (element.ValueKind is JsonValueKind.String && element.GetString() is { } name)
         {
@@ -1032,24 +1029,31 @@ internal sealed class JsonMachineReader<TContext>
             {
                 return configured;
             }
+        }
 
-            _missing.Add($"delay '{name}' (at {path})");
-            return new DelayRef<TContext>(_ => TimeSpan.Zero, name);
+        if (JsonConfig.TryDuration(element, out var literal, allowShorthand))
+        {
+            return new DelayRef<TContext>(_ => literal, literal.TotalMilliseconds.ToString(
+                System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        if (element.ValueKind is JsonValueKind.String && element.GetString() is { } missing)
+        {
+            _missing.Add($"delay '{missing}' (at {path})");
+            return new DelayRef<TContext>(_ => TimeSpan.Zero, missing);
         }
 
         throw new InvalidOperationException(
             $"The duration at {path} in machine '{_machineId}' must be a number of milliseconds, a " +
-            "duration string (\"500ms\", \"1.5s\", ISO-8601), or the name of a provided delay.");
+            "duration string (\"500ms\", \"1.5s\", \"1h10m\", ISO-8601), or the name of a provided delay.");
     }
 
-    /// <summary>Resolves an `after` key: literal ms/duration, a provided delay, then the config's `delays`.</summary>
+    /// <summary>
+    /// Resolves an `after` key: a provided delay, the config's `delays`, then a literal ms/duration.
+    /// A configured name takes precedence over parsing (v6 <c>resolveDelay</c>).
+    /// </summary>
     private DelayRef<TContext> ResolveDelay(string key, string path)
     {
-        if (JsonConfig.TryDuration(key, out var literal))
-        {
-            return new DelayRef<TContext>(_ => literal, key);
-        }
-
         if (_impls.Delays.TryGetValue(key, out var provided))
         {
             return new DelayRef<TContext>(provided.Resolve, key);
@@ -1058,6 +1062,11 @@ internal sealed class JsonMachineReader<TContext>
         if (_configDelays.TryGetValue(key, out var configured))
         {
             return new DelayRef<TContext>(configured.Resolve, key);
+        }
+
+        if (JsonConfig.TryDuration(key, out var literal))
+        {
+            return new DelayRef<TContext>(_ => literal, key);
         }
 
         _missing.Add($"delay '{key}' (at {path})");
