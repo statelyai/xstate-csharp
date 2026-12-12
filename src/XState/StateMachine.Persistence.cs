@@ -362,6 +362,9 @@ public sealed partial class StateMachine<TContext>
                 : snapshot.StateInputs.ToImmutableDictionary(e => e.Key, e => e.Value, StringComparer.Ordinal)
         };
 
+        // v6 persist/index.ts: a restored snapshot must satisfy the machine's invariants.
+        AssertInvariants(state, null);
+
         return new RestoreResult<TContext>(state, children, timers);
     }
 

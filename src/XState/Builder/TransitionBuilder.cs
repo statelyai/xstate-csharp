@@ -32,6 +32,9 @@ public sealed class TransitionDraft<TContext>
     public Func<ActionArgs<TContext>, object?>? InputResolver { get; set; }
     public object? Meta { get; set; }
     public string? Description { get; set; }
+
+    /// <summary>Postconditions declared with <see cref="TransitionBuilder{TContext, TEvent}.Ensures"/>.</summary>
+    public List<TransitionPostcondition<TContext>> Ensures { get; } = [];
 }
 
 /// <summary>Fluent transition config: target, guard, actions — in any order.</summary>
@@ -146,6 +149,32 @@ public sealed class TransitionBuilder<TContext, TEvent> where TEvent : MachineEv
     public TransitionBuilder<TContext, TEvent> Description(string description)
     {
         Draft.Description = description;
+        return this;
+    }
+
+    /// <summary>
+    /// Declares a named postcondition (xstate v6 <c>ensures</c>). When the transition is taken,
+    /// the predicate receives the snapshots before and after the microstep that takes it and the
+    /// event that microstep processed. Transitions taken together in one microstep share its
+    /// snapshots; the after snapshot includes exit and entry updates. A false result, or an
+    /// exception, throws <see cref="ContractViolationError"/> out of
+    /// <see cref="StateMachine{TContext}.Transition"/>. Not supported on initial and history
+    /// default transitions. Experimental: the contract API may change in a minor release.
+    /// </summary>
+    public TransitionBuilder<TContext, TEvent> Ensures(
+        string name,
+        Func<ContractSnapshot<TContext>, ContractSnapshot<TContext>, TEvent, bool> predicate)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(predicate);
+        if (Draft.Ensures.Any(e => e.Name == name))
+        {
+            throw new InvalidOperationException($"The transition already declares a postcondition named '{name}'.");
+        }
+
+        Draft.Ensures.Add(new TransitionPostcondition<TContext>(
+            name,
+            (before, after, evt) => predicate(before, after, (TEvent)evt)));
         return this;
     }
 

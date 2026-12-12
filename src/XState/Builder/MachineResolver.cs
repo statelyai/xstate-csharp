@@ -309,6 +309,7 @@ internal static class MachineResolver
         if (node.Type is StateNodeType.Compound)
         {
             var draft = builder.InitialDraft;
+            RejectPostconditions(draft, node, "initial");
             IReadOnlyList<StateNode<TContext>> targets = draft is { TargetIds.Count: > 0 }
                 ? [.. draft.TargetIds.Select(t => ResolveRelative(machine, node, t))]
                 : [node.Children.FirstOrDefault(c => c.Type is not StateNodeType.History)
@@ -328,6 +329,7 @@ internal static class MachineResolver
         if (node.Type is StateNodeType.History)
         {
             var draft = builder.HistoryDefaultDraft;
+            RejectPostconditions(draft, node, "history default");
             var targetKeys = draft is { TargetIds.Count: > 0 }
                 ? draft.TargetIds
                 : builder.HistoryDefaultTarget is { } single ? [single] : (IReadOnlyList<string>)[];
@@ -569,6 +571,20 @@ internal static class MachineResolver
         return keys;
     }
 
+    /// <summary>
+    /// Initial and history default transitions are entered as part of their state, not taken by a
+    /// microstep, so a postcondition declared on one would never run.
+    /// </summary>
+    private static void RejectPostconditions<TContext>(TransitionDraft<TContext>? draft, StateNode<TContext> node, string kind)
+    {
+        if (draft is { Ensures.Count: > 0 })
+        {
+            throw new InvalidOperationException(
+                $"The {kind} transition of '#{node.Id}' declares postconditions, which never run: the " +
+                "transition is entered with its state, not taken by a microstep.");
+        }
+    }
+
     private static TransitionDefinition<TContext> BuildTransition<TContext>(
         StateMachine<TContext> machine,
         StateNode<TContext> source,
@@ -590,7 +606,8 @@ internal static class MachineResolver
             Meta = draft.Meta,
             Description = draft.Description,
             Actions = ResolveActions(machine, draft.Actions, $"#{source.Id} transition", missing),
-            Order = order
+            Order = order,
+            Ensures = [.. draft.Ensures]
         };
 
         if (draft.GuardName is { } guardName)

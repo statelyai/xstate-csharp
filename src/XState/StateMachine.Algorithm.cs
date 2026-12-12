@@ -97,7 +97,7 @@ public sealed partial class StateMachine<TContext>
         Microstep(run, [initialTransition], initEvent, isInitial: true);
         Settle(run, initEvent);
 
-        return Complete(run);
+        return CheckInvariants(Complete(run), initEvent);
     }
 
     public partial TransitionResult<TContext> Transition(State<TContext> state, MachineEvent evt)
@@ -141,7 +141,7 @@ public sealed partial class StateMachine<TContext>
         // (stateUtils.ts `matchesActorSession`): drop it whole, snapshot unchanged.
         if (IsStaleActorEvent(run, evt))
         {
-            return new TransitionResult<TContext>(state, []);
+            return CheckInvariants(new TransitionResult<TContext>(state, []), evt);
         }
 
         if (evt is TimerEvent timer)
@@ -177,15 +177,17 @@ public sealed partial class StateMachine<TContext>
             var error = ErrorOf(evt);
             var errored = state with { Status = SnapshotStatus.Error, Error = error };
 
-            return new TransitionResult<TContext>(
-                errored,
-                [new TerminateEffect(SnapshotStatus.Error, null, error)]);
+            return CheckInvariants(
+                new TransitionResult<TContext>(
+                    errored,
+                    [new TerminateEffect(SnapshotStatus.Error, null, error)]),
+                evt);
         }
 
         Microstep(run, transitions, evt, isInitial: false);
         Settle(run, evt);
 
-        return Complete(run);
+        return CheckInvariants(Complete(run), evt);
     }
 
     /// <summary>
@@ -203,7 +205,7 @@ public sealed partial class StateMachine<TContext>
             evt.Key.Matches(t) && (evt.Occurrence is null || t.Occurrence == evt.Occurrence));
         if (timer is null)
         {
-            return new TransitionResult<TContext>(state, []);
+            return CheckInvariants(new TransitionResult<TContext>(state, []), evt);
         }
 
         run.Timers.Remove(timer);
@@ -219,7 +221,7 @@ public sealed partial class StateMachine<TContext>
 
         Settle(run, evt);
 
-        return Complete(run);
+        return CheckInvariants(Complete(run), evt);
     }
 
     /// <summary>
@@ -522,6 +524,7 @@ public sealed partial class StateMachine<TContext>
         }
 
         var filtered = RemoveConflictingTransitions(transitions, run);
+        var before = filtered.Any(t => t.Ensures.Count > 0) ? ContractSnapshotOf(run) : null;
 
         // Entry resolves transition domains from the history before this microstep's exits, and
         // enters history targets from the history those exits record (stateUtils.ts
@@ -560,6 +563,11 @@ public sealed partial class StateMachine<TContext>
         }
 
         EnterStates(run, filtered, evt, isInitial, domainHistory);
+
+        if (before is not null)
+        {
+            AssertPostconditions(filtered, before, ContractSnapshotOf(run), evt);
+        }
     }
 
     private void ExitStates(Run run, List<TransitionDefinition<TContext>> transitions, MachineEvent evt)

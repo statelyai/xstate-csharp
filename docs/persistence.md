@@ -261,9 +261,14 @@ throws `InvalidOperationException`. The host decides what to do with a snapshot 
 | `Persisted snapshot references state 's' which does not exist …` | The state value names a state this machine no longer has. |
 | `Unable to restore child actor 'w': child source '…' is not provided …` | The source key is not registered on this machine. |
 | `Unable to restore timer 't': target actor 'ghost' is unavailable.` | A delayed send aimed at a child the snapshot no longer holds. |
+| `Machine "m" violated invariant "name".` | The restored or migrated snapshot fails an experimental machine invariant (`ContractViolationError`). |
 
 The last three are the shape of a machine change that a migration should have handled: a removed
 state, a renamed actor source, a child that no longer exists.
+
+`Restore` checks the machine's invariants last, on the migrated and rebuilt snapshot. It does not
+restore embedded child snapshots, so it does not check a child's invariants. Restoring a
+`ChildToRestore` with its own machine's `Restore` checks them there.
 
 An errored snapshot restores its failure as a `PersistedErrorException` carrying the original
 exception's type name and message. A stack trace does not cross a process boundary, and neither

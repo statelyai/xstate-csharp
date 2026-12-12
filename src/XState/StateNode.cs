@@ -135,6 +135,12 @@ public sealed class TransitionDefinition<TContext>
 
     /// <summary>Document order index for deterministic selection.</summary>
     public int Order { get; init; }
+
+    /// <summary>
+    /// Named postconditions checked on the microstep that takes this transition (xstate v6
+    /// <c>ensures</c>). Experimental: the contract API may change in a minor release.
+    /// </summary>
+    public IReadOnlyList<TransitionPostcondition<TContext>> Ensures { get; init; } = [];
 }
 
 /// <summary>An invoked actor definition on a state node.</summary>
