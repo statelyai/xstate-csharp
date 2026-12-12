@@ -83,7 +83,8 @@ internal static class MachineJsonWriter
         var written = new HashSet<TransitionDefinition<TContext>>(
             node.After.Select(a => a.Transition)
                 .Concat(node.OnTimeout)
-                .Concat(node.Invokes.SelectMany(i => i.OnDone.Concat(i.OnError).Concat(i.OnTimeout).Concat(i.OnSnapshot))));
+                .Concat(node.Invokes.SelectMany(i =>
+                    i.OnDone.Concat(i.OnError).Concat(i.OnTimeout).Concat(i.OnSnapshot).Concat(i.OnRejection))));
 
         var on = new Dictionary<string, List<JsonNode>>(StringComparer.Ordinal);
         var onDone = new List<JsonNode>();
@@ -256,6 +257,11 @@ internal static class MachineJsonWriter
             json["onSnapshot"] = List(invoke.OnSnapshot.Select(Transition));
         }
 
+        if (invoke.OnRejection.Count > 0)
+        {
+            json["onRejection"] = List(invoke.OnRejection.Select(Transition));
+        }
+
         if (invoke.Timeout is { } timeout)
         {
             json["timeout"] = Duration(timeout);
@@ -268,6 +274,13 @@ internal static class MachineJsonWriter
     private static JsonNode Transition<TContext>(TransitionDefinition<TContext> transition)
     {
         var json = new JsonObject();
+
+        if (transition.Reject is not null)
+        {
+            json["reject"] = transition.StaticRejectReasons is { } reasons
+                ? new JsonArray([.. reasons.Select(Reason)])
+                : Opaque();
+        }
 
         if (transition.Targets.Count == 1)
         {
@@ -320,6 +333,29 @@ internal static class MachineJsonWriter
 
         // A transition that is nothing but a target is written in the shorthand form.
         return json.Count == 1 && json.ContainsKey("target") ? json["target"]!.DeepClone() : json;
+    }
+
+    /// <summary>
+    /// A rejection reason as v6 writes it: <c>{ type, ...payload }</c>. A <see cref="NamedEvent"/>
+    /// contributes its data's fields; any other event its own properties.
+    /// </summary>
+    private static JsonNode Reason(MachineEvent reason)
+    {
+        var json = new JsonObject { ["type"] = reason.Type };
+        var payload = reason is NamedEvent named ? named.Data : reason;
+
+        if (Value(payload) is JsonObject fields)
+        {
+            foreach (var (key, value) in fields)
+            {
+                if (key is not ("type" or nameof(MachineEvent.Type)))
+                {
+                    json[key] = value?.DeepClone();
+                }
+            }
+        }
+
+        return json;
     }
 
     private static JsonNode Action<TContext>(ActionDefinition<TContext> action)

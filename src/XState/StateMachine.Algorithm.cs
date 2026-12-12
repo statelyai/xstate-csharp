@@ -165,14 +165,14 @@ public sealed partial class StateMachine<TContext>
 
         ApplyInvokeEventHooks(run, evt);
 
-        var transitions = SelectTransitions(run, evt);
+        var transitions = SelectTransitions(run, evt, out var rejections);
 
         // stateUtils.ts `macrostep` (`isErrorEvent`): an `xstate.error.*` event nobody handles
         // fails the actor rather than being silently swallowed. Every other unhandled event is
         // discarded. The failed snapshot is the *incoming* one with a terminal status — the
         // error path exits no states and releases nothing; only the termination effect is
-        // emitted, and the host tears the actor down.
-        if (transitions.Count == 0 && !IgnoreUnhandledErrors && IsErrorEvent(evt))
+        // emitted, and the host tears the actor down. A rejected error event is handled.
+        if (transitions.Count == 0 && rejections.Count == 0 && !IgnoreUnhandledErrors && IsErrorEvent(evt))
         {
             var error = ErrorOf(evt);
             var errored = state with { Status = SnapshotStatus.Error, Error = error };
@@ -183,9 +183,48 @@ public sealed partial class StateMachine<TContext>
         }
 
         Microstep(run, transitions, evt, isInitial: false);
+        EmitRejection(run, evt, rejections);
         Settle(run, evt);
 
         return Complete(run);
+    }
+
+    /// <summary>
+    /// Whether the machine would accept <paramref name="evt"/> in <paramref name="state"/>
+    /// (xstate v6 <c>snapshot.check(event)</c>). Runs transition selection only: no action runs,
+    /// no effect is produced, and <paramref name="state"/> is not changed. A snapshot that is not
+    /// active returns <see cref="TransitionCheckStatus.Unhandled"/>.
+    /// </summary>
+    public TransitionCheck Check(State<TContext> state, MachineEvent evt)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        ArgumentNullException.ThrowIfNull(evt);
+
+        if (state.Status is not SnapshotStatus.Active)
+        {
+            return TransitionCheck.Unhandled;
+        }
+
+        // A rejecting transition has no targets, so its exit set is empty: conflict resolution
+        // never removes it, and never removes every accepting transition (StateMachine.ts
+        // `_checkTransition`).
+        var accepted = SelectTransitions(NewRun(state), evt, out var rejections).Count > 0;
+
+        return rejections.Count > 0
+            ? new TransitionCheck(accepted ? TransitionCheckStatus.Partial : TransitionCheckStatus.Rejected, rejections)
+            : accepted ? TransitionCheck.Accepted : TransitionCheck.Unhandled;
+    }
+
+    /// <summary>
+    /// Reports the rejection groups of a refused event as the built-in <c>xstate.rejection</c>
+    /// emitted event, after the event's own microstep (stateUtils.ts `createRejectionEffect`).
+    /// </summary>
+    private static void EmitRejection(Run run, MachineEvent evt, List<TransitionRejection> rejections)
+    {
+        if (rejections.Count > 0)
+        {
+            Emit(run, new EmitEffect(new RejectionEvent(evt, [.. rejections])));
+        }
     }
 
     /// <summary>
@@ -208,8 +247,10 @@ public sealed partial class StateMachine<TContext>
 
         run.Timers.Remove(timer);
 
+        MachineEvent? delayedEvent = null;
         if (timer.Kind is TimerKind.Raise)
         {
+            delayedEvent = timer.Event;
             run.InternalQueue.Add(timer.Event);
         }
         else
@@ -217,7 +258,7 @@ public sealed partial class StateMachine<TContext>
             Emit(run, new SendToEffect(timer.Target ?? EffectTarget.Self, timer.Event));
         }
 
-        Settle(run, evt);
+        Settle(run, evt, delayedEvent);
 
         return Complete(run);
     }
@@ -236,6 +277,7 @@ public sealed partial class StateMachine<TContext>
             ErrorActorEvent errored => (errored.ActorId, errored.SessionId),
             ActorTimeoutEvent timedOut => (timedOut.ActorId, timedOut.SessionId),
             SnapshotEvent snapshot => (snapshot.ActorId, snapshot.SessionId),
+            RejectionActorEvent rejected => (rejected.ActorId, rejected.SessionId),
             _ => (null, null)
         };
 
@@ -354,7 +396,11 @@ public sealed partial class StateMachine<TContext>
 
     // --- Macrostep loop (stateUtils.ts `macrostep`) ---
 
-    private void Settle(Run run, MachineEvent evt)
+    /// <param name="delayedEvent">
+    /// The event of a delayed raise this timer delivered. Its rejections are reported against it;
+    /// rejections of ordinary raised events are not reported (stateUtils.ts `macrostep`).
+    /// </param>
+    private void Settle(Run run, MachineEvent evt, MachineEvent? delayedEvent = null)
     {
         var nextEvent = evt;
         // A timer notification must not run eventless transitions before its delayed event is
@@ -363,6 +409,7 @@ public sealed partial class StateMachine<TContext>
         var iterations = 0;
         // The last few state values visited, for the infinite-loop error (stateUtils.ts macrostep).
         var recentStates = new List<object>();
+        List<TransitionRejection>? delayedRejections = null;
 
         while (run.Status is SnapshotStatus.Active)
         {
@@ -385,10 +432,22 @@ public sealed partial class StateMachine<TContext>
 
                 nextEvent = run.InternalQueue[0];
                 run.InternalQueue.RemoveAt(0);
-                enabled = SelectTransitions(run, nextEvent);
+                enabled = SelectTransitions(run, nextEvent, out var rejections);
+
+                if (delayedEvent is not null && ReferenceEquals(nextEvent, delayedEvent))
+                {
+                    delayedEvent = null;
+                    delayedRejections = rejections;
+                }
             }
 
             Microstep(run, enabled, nextEvent, isInitial: false);
+
+            if (delayedRejections is not null)
+            {
+                EmitRejection(run, nextEvent, delayedRejections);
+                delayedRejections = null;
+            }
 
             recentStates.Add(StateValueOf(run.Nodes.OrderBy(n => n.Order).Select(n => n.Id)));
             if (recentStates.Count > 5)
@@ -439,7 +498,8 @@ public sealed partial class StateMachine<TContext>
                     null,
                     invoke.Src,
                     Incarnation: "",
-                    SyncSnapshot: invoke.OnSnapshot.Count > 0));
+                    SyncSnapshot: invoke.OnSnapshot.Count > 0,
+                    RelayRejections: invoke.OnRejection.Count > 0));
             reserved.Add((run.Effects.Count - 1, invoke));
         }
 
@@ -706,7 +766,8 @@ public sealed partial class StateMachine<TContext>
                 var stamped = spawn with { Incarnation = incarnation };
                 effect = stamped;
 
-                run.Children.Add(new ChildRecord(stamped.Id, stamped.Src, incarnation, stamped.SyncSnapshot));
+                run.Children.Add(new ChildRecord(
+                    stamped.Id, stamped.Src, incarnation, stamped.SyncSnapshot, stamped.RelayRejections));
                 run.DeferredStarts.Add(stamped.Id);
                 break;
 
@@ -1523,12 +1584,18 @@ public sealed partial class StateMachine<TContext>
     /// stateUtils.ts `selectEventTransitions`: each active leaf, in document order, searches
     /// itself and then its ancestors for an enabled transition. A node already searched by an
     /// earlier leaf is not searched again, so a shared ancestor's transition is selected once.
+    /// A selected rejecting transition ends the search too, so it blocks parent fallback; it is
+    /// returned as a rejection group in <paramref name="rejections"/>, not as a transition.
     /// </summary>
-    private List<TransitionDefinition<TContext>> SelectTransitions(Run run, MachineEvent evt)
+    private List<TransitionDefinition<TContext>> SelectTransitions(
+        Run run,
+        MachineEvent evt,
+        out List<TransitionRejection> rejections)
     {
         var inPredicate = MakeInPredicate(run);
         var transitions = new List<TransitionDefinition<TContext>>();
         var checkedNodes = new HashSet<StateNode<TContext>>();
+        rejections = [];
 
         foreach (var leaf in run.Nodes
                      .Where(n => !n.Children.Any(run.Nodes.Contains))
@@ -1538,7 +1605,15 @@ public sealed partial class StateMachine<TContext>
             {
                 if (Next(node, run, evt, inPredicate) is { } selected)
                 {
-                    transitions.AddRange(selected);
+                    if (selected.Reject is null)
+                    {
+                        transitions.Add(selected);
+                    }
+                    else
+                    {
+                        rejections.Add(ResolveRejection(run, selected, evt, inPredicate));
+                    }
+
                     break;
                 }
             }
@@ -1547,7 +1622,7 @@ public sealed partial class StateMachine<TContext>
         return transitions;
     }
 
-    private static List<TransitionDefinition<TContext>>? Next(
+    private static TransitionDefinition<TContext>? Next(
         StateNode<TContext> node,
         Run run,
         MachineEvent evt,
@@ -1557,12 +1632,22 @@ public sealed partial class StateMachine<TContext>
         {
             if (PassesGuard(candidate, run, evt, inPredicate))
             {
-                return [candidate];
+                return candidate;
             }
         }
 
         return null;
     }
+
+    /// <summary>Resolves a selected rejecting transition's reasons against the current context.</summary>
+    private static TransitionRejection ResolveRejection(
+        Run run,
+        TransitionDefinition<TContext> transition,
+        MachineEvent evt,
+        Func<string, bool> inPredicate) =>
+        new(
+            transition.Source.Id,
+            Rejections.Validate(transition.Reject!(ArgsFor(run, evt, inPredicate, transition.Source.Id))));
 
     /// <summary>stateUtils.ts `selectEventlessTransitions`.</summary>
     private List<TransitionDefinition<TContext>> SelectEventlessTransitions(Run run, MachineEvent evt)
@@ -1589,7 +1674,12 @@ public sealed partial class StateMachine<TContext>
                 {
                     if (PassesGuard(transition, run, evt, inPredicate))
                     {
-                        if (!enabled.Contains(transition))
+                        // A rejecting eventless transition blocks fallback and is not reported.
+                        if (transition.Reject is not null)
+                        {
+                            ResolveRejection(run, transition, evt, inPredicate);
+                        }
+                        else if (!enabled.Contains(transition))
                         {
                             enabled.Add(transition);
                         }

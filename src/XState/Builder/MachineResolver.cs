@@ -281,10 +281,22 @@ internal static class MachineResolver
                 transitions.Add(t);
             }
 
+            var onRejection = new List<TransitionDefinition<TContext>>(draft.OnRejection.Count);
+            foreach (var d in draft.OnRejection)
+            {
+                var t = BuildTransition(
+                    machine, node, d,
+                    new EventDescriptor.ByPredicate(evt => evt is RejectionActorEvent e && e.ActorId == invokeId),
+                    order++, missing);
+                onRejection.Add(t);
+                transitions.Add(t);
+            }
+
             invoke.OnDone = onDone;
             invoke.OnError = onError;
             invoke.OnTimeout = onTimeout;
             invoke.OnSnapshot = onSnapshot;
+            invoke.OnRejection = onRejection;
             invokes.Add(invoke);
         }
         node.Invokes = invokes;
@@ -577,6 +589,16 @@ internal static class MachineResolver
         int order,
         List<string> missing)
     {
+        // rejections.ts `assertRejectionResult`: a rejection changes nothing, so it cannot also
+        // carry anything that would.
+        if (draft.Reject is not null &&
+            (draft.TargetIds.Count > 0 || draft.Actions.Count > 0 || draft.InputResolver is not null ||
+             draft.Reenter || draft.Domain is not null))
+        {
+            throw new InvalidOperationException(
+                $"A rejecting transition on state '#{source.Id}' cannot have a target, actions, input, or reenter.");
+        }
+
         var transition = new TransitionDefinition<TContext>
         {
             Source = source,
@@ -590,6 +612,8 @@ internal static class MachineResolver
             Meta = draft.Meta,
             Description = draft.Description,
             Actions = ResolveActions(machine, draft.Actions, $"#{source.Id} transition", missing),
+            Reject = draft.Reject,
+            StaticRejectReasons = draft.StaticRejectReasons,
             Order = order
         };
 

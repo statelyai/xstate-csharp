@@ -132,6 +132,7 @@ Aligned with SCXML and XState v6:
 - Delayed transitions (`After`) as cancellable logical timers
 - History states (shallow/deep), internal vs external transitions
 - Invoked/spawned child machines as spawn/stop effects, with `xstate.done.actor` / `xstate.error.actor` lifecycle events; incarnation tokens drop late completions from a restarted child
+- Typed transition rejections (`Reject`), `machine.Check(state, evt)`, the `xstate.rejection` emitted event and invoke `onRejection` ([`docs/rejections.md`](docs/rejections.md))
 
 ## JSON configs
 
@@ -148,7 +149,7 @@ var machine = MachineConfig.FromJson(json, new MachineImplementations<JsonElemen
 ```
 
 The reader follows the v6 `machine.schema.json`: `params`, `meta`, `description`, `version`,
-`timeout`/`onTimeout`, `onError`, `onSnapshot`, state and transition `input`, root `actions`/`guards`
+`timeout`/`onTimeout`, `onError`, `onSnapshot`, `onRejection`, guarded `reject` branches, state and transition `input`, root `actions`/`guards`
 maps, built-in `@xstate.raise`/`cancel`/`log`/`emit`/`assign` actions, and `@xstate.stateIn`/`@xstate.not`
 guards. Unknown keys throw with their JSON path (relax with `JsonConfigOptions.IgnoreUnknownKeys`).
 Keys v6 defines but the port cannot honour (`route`, `matches`, `@expr`, non-empty `schemas`)

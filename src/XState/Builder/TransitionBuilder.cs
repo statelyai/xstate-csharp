@@ -30,6 +30,13 @@ public sealed class TransitionDraft<TContext>
     public TransitionDomain? Domain { get; set; }
     public List<ActionDefinition<TContext>> Actions { get; } = [];
     public Func<ActionArgs<TContext>, object?>? InputResolver { get; set; }
+
+    /// <summary>The reasons resolver of a rejecting transition; see <see cref="TransitionDefinition{TContext}.Reject"/>.</summary>
+    public Func<ActionArgs<TContext>, IReadOnlyList<MachineEvent>>? Reject { get; set; }
+
+    /// <summary>The fixed reasons of a rejecting transition, when it declared them by value.</summary>
+    internal IReadOnlyList<MachineEvent>? StaticRejectReasons { get; set; }
+
     public object? Meta { get; set; }
     public string? Description { get; set; }
 }
@@ -132,6 +139,36 @@ public sealed class TransitionBuilder<TContext, TEvent> where TEvent : MachineEv
     public TransitionBuilder<TContext, TEvent> Input(Func<TransitionArgs<TContext, TEvent>, object?> resolver)
     {
         Draft.InputResolver = args => resolver(Typed(args));
+        return this;
+    }
+
+    /// <summary>
+    /// Makes this a rejecting transition (xstate v6 <c>reject([...])</c>). When selected, it
+    /// consumes the event: parent handlers do not run, nothing changes, and the machine emits a
+    /// <see cref="RejectionEvent"/> with these reasons. Combine with <c>Guard</c> to reject
+    /// conditionally. A rejecting transition cannot also declare a target, actions, input or
+    /// reenter; <see cref="MachineBuilder{TContext}.Build"/> throws if it does.
+    /// </summary>
+    /// <param name="reasons">One or more reasons, each an event whose type names the rejection.</param>
+    public TransitionBuilder<TContext, TEvent> Reject(params MachineEvent[] reasons)
+    {
+        var fixedReasons = Rejections.Validate(reasons);
+        Draft.Reject = _ => fixedReasons;
+        Draft.StaticRejectReasons = fixedReasons;
+        return this;
+    }
+
+    /// <summary>
+    /// Makes this a rejecting transition whose reasons are computed from the context, event and
+    /// state input when the transition is selected. The resolver must return a nonempty list.
+    /// </summary>
+    /// <param name="reasons">Resolves the reasons from the typed transition args.</param>
+    public TransitionBuilder<TContext, TEvent> Reject(
+        Func<TransitionArgs<TContext, TEvent>, IReadOnlyList<MachineEvent>> reasons)
+    {
+        ArgumentNullException.ThrowIfNull(reasons);
+        Draft.Reject = args => reasons(Typed(args));
+        Draft.StaticRejectReasons = null;
         return this;
     }
 
