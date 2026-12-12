@@ -185,7 +185,7 @@ public sealed class DurableExecution<TContext> : IDurableExecution
     /// <see cref="ExecuteEffects"/> resolves.
     /// <para>
     /// Child snapshot updates (<see cref="SnapshotEvent"/>) are not stored: a restored child
-    /// re-reports its snapshot. Done, error and timeout events for a child that is no longer in
+    /// re-reports its snapshot. Done, error, timeout and rejection events for a child that is no longer in
     /// <paramref name="state"/>, or whose incarnation no longer matches the event's
     /// <c>SessionId</c> because a later transition replaced it, are dropped.
     /// </para>
@@ -385,6 +385,7 @@ public sealed class DurableExecution<TContext> : IDurableExecution
         DoneActorEvent done => (done.ActorId, done.SessionId),
         ErrorActorEvent error => (error.ActorId, error.SessionId),
         ActorTimeoutEvent timeout => (timeout.ActorId, timeout.SessionId),
+        RejectionActorEvent rejected => (rejected.ActorId, rejected.SessionId),
         _ => null
     };
 
@@ -393,6 +394,7 @@ public sealed class DurableExecution<TContext> : IDurableExecution
         DoneActorEvent done => done with { SessionId = sessionId },
         ErrorActorEvent error => error with { SessionId = sessionId },
         ActorTimeoutEvent timeout => timeout with { SessionId = sessionId },
+        RejectionActorEvent rejected => rejected with { SessionId = sessionId },
         _ => evt
     };
 

@@ -121,6 +121,16 @@ public sealed class TransitionDefinition<TContext>
     public IReadOnlyList<ActionDefinition<TContext>> Actions { get; internal set; } = [];
 
     /// <summary>
+    /// Non-null for a rejecting transition (xstate v6 <c>reject([...])</c>): when it is selected,
+    /// it consumes the event for its source state and ancestors and resolves these reasons instead
+    /// of taking a transition. A rejecting transition has no targets, actions, input, reenter or ensures.
+    /// </summary>
+    public Func<ActionArgs<TContext>, IReadOnlyList<MachineEvent>>? Reject { get; init; }
+
+    /// <summary>The reasons of a rejecting transition declared with fixed reasons, for JSON export.</summary>
+    internal IReadOnlyList<MachineEvent>? StaticRejectReasons { get; init; }
+
+    /// <summary>
     /// The state input this transition carries (xstate v6 <c>input</c> on a transition): resolved
     /// once when the transition is taken and recorded under every target's id in
     /// <see cref="State{TContext}.StateInputs"/>.
@@ -195,6 +205,12 @@ public sealed class InvokeDefinition<TContext>
     /// A non-empty list is what sets <see cref="SpawnEffect.SyncSnapshot"/>.
     /// </summary>
     public IReadOnlyList<TransitionDefinition<TContext>> OnSnapshot { get; internal set; } = [];
+
+    /// <summary>
+    /// Transitions taken on <c>xstate.rejection.actor</c> for this invoke (xstate v6 invoke
+    /// <c>onRejection</c>). A non-empty list is what sets <see cref="SpawnEffect.RelayRejections"/>.
+    /// </summary>
+    public IReadOnlyList<TransitionDefinition<TContext>> OnRejection { get; internal set; } = [];
 }
 
 /// <summary>

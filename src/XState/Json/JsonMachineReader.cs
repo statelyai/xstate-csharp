@@ -442,6 +442,13 @@ internal sealed class JsonMachineReader<TContext>
                 "transitions by event type and guard, not by event-payload matching.");
         }
 
+        if (JsonConfig.TryProp(element, "reject", out var reject))
+        {
+            var reasons = ReadRejectReasons(element, reject, path);
+            draft.Reject = _ => reasons;
+            draft.StaticRejectReasons = reasons;
+        }
+
         if (JsonConfig.TryProp(element, "target", out var target))
         {
             foreach (var id in target.ValueKind is JsonValueKind.Array
@@ -491,6 +498,52 @@ internal sealed class JsonMachineReader<TContext>
         }
 
         return draft;
+    }
+
+    /// <summary>
+    /// A guarded <c>reject</c> branch's reasons (machineFromJSON.ts): a nonempty array of objects
+    /// with a string <c>type</c>, each read as a <see cref="NamedEvent"/> whose data is the whole
+    /// object. A rejecting branch cannot also change anything.
+    /// </summary>
+    private IReadOnlyList<MachineEvent> ReadRejectReasons(JsonElement transition, JsonElement reject, string path)
+    {
+        string[] forbidden = ["target", "context", "actions", "input", "reenter"];
+        if (forbidden.Any(key => JsonConfig.TryProp(transition, key, out _)))
+        {
+            throw new InvalidOperationException(
+                $"Rejecting transition at {path} in machine '{_machineId}' cannot have target, context, " +
+                "actions, input, or reenter.");
+        }
+
+        if (reject.ValueKind is not JsonValueKind.Array || reject.GetArrayLength() == 0)
+        {
+            throw new InvalidOperationException(
+                $"'reject' at {path} in machine '{_machineId}' requires a nonempty array of rejection " +
+                "objects with a string type.");
+        }
+
+        var reasons = new List<MachineEvent>();
+        var index = 0;
+        foreach (var reason in reject.EnumerateArray())
+        {
+            var reasonPath = $"{path}.reject[{index++}]";
+            JsonConfig.RejectExpression(reason, reasonPath, _machineId);
+            if (reason.ValueKind is not JsonValueKind.Object || JsonConfig.GetString(reason, "type") is not { } type)
+            {
+                throw new InvalidOperationException(
+                    $"'reject' at {path} in machine '{_machineId}' requires a nonempty array of rejection " +
+                    "objects with a string type.");
+            }
+
+            foreach (var property in reason.EnumerateObject())
+            {
+                JsonConfig.RejectExpression(property.Value, $"{reasonPath}.{property.Name}", _machineId);
+            }
+
+            reasons.Add(new NamedEvent(type, reason.Clone()));
+        }
+
+        return reasons;
     }
 
     /// <summary>
@@ -940,6 +993,11 @@ internal sealed class JsonMachineReader<TContext>
         if (JsonConfig.TryProp(element, "onSnapshot", out var onSnapshot))
         {
             draft.OnSnapshot.AddRange(ReadTransitions(onSnapshot, $"{path}.onSnapshot", null));
+        }
+
+        if (JsonConfig.TryProp(element, "onRejection", out var onRejection))
+        {
+            draft.OnRejection.AddRange(ReadTransitions(onRejection, $"{path}.onRejection", null));
         }
 
         state.Invokes.Add(draft);

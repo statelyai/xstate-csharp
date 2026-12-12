@@ -313,7 +313,7 @@ completed during that batch is not restarted on restore, so its completion would
 Inbox event payloads are stored as they are and must be serializable data, like timer events in a
 persisted snapshot. Child snapshot updates (`SnapshotEvent`) are not stored: a restored
 `SyncSnapshot` child must report its current snapshot again when the host re-attaches it.
-Completion, error and timeout events for a child that is no longer in the snapshot, or whose
+Completion, error, timeout and rejection events for a child that is no longer in the snapshot, or whose
 incarnation no longer matches the event's `SessionId` because a later transition replaced it, are
 dropped.
 
