@@ -461,6 +461,8 @@ public class RejectionTests
     [Theory]
     [InlineData("""{ "on": { "go": { "reject": [] } } }""", "nonempty")]
     [InlineData("""{ "on": { "go": { "reject": [{ "kind": "blocked" }] } } }""", "nonempty")]
+    [InlineData("""{ "on": { "go": [{ "reject": null }, { "target": ".a" }] }, "initial": "a", "states": { "a": {} } }""", "nonempty")]
+    [InlineData("""{ "on": { "go": { "reject": [{ "type": "" }] } } }""", "nonempty")]
     [InlineData("""{ "on": { "go": { "reject": [{ "type": "blocked" }], "target": ".a" } }, "initial": "a", "states": { "a": {} } }""", "cannot have")]
     [InlineData("""{ "on": { "go": { "reject": [{ "type": "blocked" }], "actions": [] } } }""", "cannot have")]
     public void Json_rejects_malformed_reject_branches(string json, string message)
@@ -578,6 +580,33 @@ public class RejectionTests
         var result = machine.Transition(state, stale);
 
         Assert.Empty(result.Effects);
+    }
+
+    [Fact]
+    public void A_rejection_queued_for_a_stopped_child_is_dropped()
+    {
+        var received = new List<RejectionActorEvent>();
+        var machine = Machine.Create("parent")
+            .Actor("form", Form())
+            .Root(r => r
+                .Invoke("form", id: "form", onRejection: t => t.Do(a => received.Add((RejectionActorEvent)a.Event)))
+                .On("stop", t => t.Do(new StopChildAction<Unit>(_ => "form"))))
+            .Build();
+        var state = machine.GetInitialState().State;
+        var incarnation = state.Children[0].Incarnation;
+
+        var stopped = machine.Transition(state, Ev("stop")).State;
+        Assert.Empty(stopped.Children);
+
+        var result = machine.Transition(
+            stopped,
+            new RejectionActorEvent("form", Ev("submit"), [new TransitionRejection("form", [new EmailRequired()])], incarnation));
+        foreach (var effect in result.Effects.OfType<ActionEffect>())
+        {
+            effect.Exec();
+        }
+
+        Assert.Empty(received);
     }
 
     // --- Persistence ---

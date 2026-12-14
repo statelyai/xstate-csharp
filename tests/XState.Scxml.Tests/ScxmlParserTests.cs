@@ -1083,6 +1083,48 @@ public class ScxmlParserTests
         Assert.Null(transition.Attribute("cond"));
     }
 
+    [Fact]
+    public void SerializingARejectionIsRefused()
+    {
+        // Written as a plain targetless transition, the rejection would consume the event silently.
+        var machine = HandBuilt(root => root.State("s0", s => s.On("submit", t => t.Reject(new NamedEvent("blocked")))));
+
+        var error = Assert.Throws<NotSupportedException>(() => ScxmlConverter.ToScxml(machine));
+        Assert.Contains("rejects", error.Message, StringComparison.Ordinal);
+        Assert.Contains("handbuilt.s0", error.Message, StringComparison.Ordinal);
+
+        ScxmlConverter.ToScxml(machine, new ScxmlSerializationOptions { EmitPlaceholders = true });
+    }
+
+    [Fact]
+    public void SerializingAPostconditionIsRefused()
+    {
+        var machine = HandBuilt(root => root
+            .State("s0", s => s.On("go", t => t.Target("s1").Ensures("never", (_, _, _) => false)))
+            .State("s1"));
+
+        var error = Assert.Throws<NotSupportedException>(() => ScxmlConverter.ToScxml(machine));
+        Assert.Contains("postconditions", error.Message, StringComparison.Ordinal);
+
+        ScxmlConverter.ToScxml(machine, new ScxmlSerializationOptions { EmitPlaceholders = true });
+    }
+
+    [Fact]
+    public void SerializingAnInvariantIsRefused()
+    {
+        var context = Parse("<state id=\"s0\"/>").GetInitialState().State.Context;
+        var machine = Machine.Create<ScxmlDataModel>("handbuilt")
+            .Context(_ => context)
+            .Invariant("always", _ => true)
+            .Root(root => root.State("s0"))
+            .Build();
+
+        var error = Assert.Throws<NotSupportedException>(() => ScxmlConverter.ToScxml(machine));
+        Assert.Contains("invariants", error.Message, StringComparison.Ordinal);
+
+        ScxmlConverter.ToScxml(machine, new ScxmlSerializationOptions { EmitPlaceholders = true });
+    }
+
     private static string Signature(StateNode<ScxmlDataModel> node)
     {
         var transitions = node.Transitions.Concat(node.Always).Select(t =>

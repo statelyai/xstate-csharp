@@ -283,9 +283,18 @@ public sealed partial class StateMachine<TContext>
             _ => (null, null)
         };
 
-        return sessionId is not null &&
-               run.Children.FirstOrDefault(c => c.Id == actorId) is { } child &&
-               child.Incarnation != sessionId;
+        if (sessionId is null)
+        {
+            return false;
+        }
+
+        var child = run.Children.FirstOrDefault(c => c.Id == actorId);
+
+        // A rejection is only relayed from a running child. Once that child is stopped, a report
+        // still queued for it is stale even though the invoking state may remain active.
+        return evt is RejectionActorEvent
+            ? child is null || child.Incarnation != sessionId
+            : child is not null && child.Incarnation != sessionId;
     }
 
     /// <summary>utils.ts <c>isErrorEvent</c>.</summary>
@@ -1065,9 +1074,14 @@ public sealed partial class StateMachine<TContext>
                     if (initialState.Type is not StateNodeType.History)
                     {
                         statesToEnter.Add(initialState);
-                        statesForDefaultEntry.Add(initialState);
                     }
                 }
+
+                // stateUtils.ts `addTargetsToEnter(..., defaultEntryNode)`: the compound state whose
+                // initial transition is taken is the one marked for default entry, so its initial
+                // actions and input run however it was reached (target, parallel sibling, or region
+                // restarted by a cross-region transition).
+                statesForDefaultEntry.Add(node);
 
                 foreach (var initialState in initialStates)
                 {

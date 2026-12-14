@@ -203,6 +203,33 @@ public class BetaSyncParallelTests
     }
 
     [Fact]
+    public void A_cross_region_restart_runs_the_region_initial_content()
+    {
+        var log = new List<string>();
+        var inputs = new List<object?>();
+        var machine = Machine.Create("restart")
+            .Initial("active")
+            .State("active", s => s.AsParallel()
+                .State("left", l => l
+                    .Initial(t => t.Target("a").Input("fresh").Do(_ => log.Add("left initial")))
+                    .State("a", a => a.Entry(e => inputs.Add(e.Input)).On<Arm>(t => t.Target("b")))
+                    .State("b", b => b.On<Cross>(t => t.Target("#restart.active.right.y"))))
+                .State("right", r => r.Initial("x").State("x").State("y")))
+            .Build();
+
+        var initial = machine.GetInitialState();
+        RunEffects(initial);
+        var armed = machine.Transition(initial.State, new Arm());
+        RunEffects(armed);
+        var next = machine.Transition(armed.State, new Cross());
+        RunEffects(next);
+
+        Assert.True(next.State.Matches("active.left.a"));
+        Assert.Equal(["left initial", "left initial"], log);
+        Assert.Equal(["fresh", "fresh"], inputs);
+    }
+
+    [Fact]
     public void Targeting_the_source_region_root_preserves_sibling_regions()
     {
         var machine = Machine.Create("local")

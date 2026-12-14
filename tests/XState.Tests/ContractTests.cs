@@ -428,6 +428,45 @@ public class ContractTests
     }
 
     [Fact]
+    public void Default_transitions_and_routes_cannot_reject()
+    {
+        var initial = Assert.Throws<InvalidOperationException>(() => Machine.Create("initial")
+            .Initial(t => t.Target("a").Reject(new NamedEvent("blocked")))
+            .State("a")
+            .Build());
+        Assert.Contains("initial transition", initial.Message);
+
+        var history = Assert.Throws<InvalidOperationException>(() => Machine.Create("history")
+            .Initial("a")
+            .State("a", a => a.History("hist", HistoryType.Shallow, configure: t => t.Target("x").Reject(new NamedEvent("blocked")))
+                .Initial("x")
+                .State("x"))
+            .Build());
+        Assert.Contains("history default", history.Message);
+
+        var route = Assert.Throws<InvalidOperationException>(() => Machine.Create("route")
+            .Initial("home")
+            .State("home")
+            .State("dashboard", s => s.Id("dashboard").Route(t => t.Reject(new NamedEvent("blocked"))))
+            .Build());
+        Assert.Contains("route", route.Message);
+    }
+
+    [Fact]
+    public void A_route_checks_its_postconditions()
+    {
+        var machine = Machine.Create("route")
+            .Initial("home")
+            .State("home")
+            .State("dashboard", s => s.Id("dashboard").Route(t => t.Ensures("valid", (_, _, _) => false)))
+            .Build();
+
+        var error = Assert.Throws<ContractViolationError>(
+            () => machine.Transition(machine.GetInitialState().State, new RouteEvent("#dashboard")));
+        Assert.Equal("valid", error.Assertion);
+    }
+
+    [Fact]
     public void Json_definitions_omit_contracts()
     {
         var machine = Machine.Create("contracts")
