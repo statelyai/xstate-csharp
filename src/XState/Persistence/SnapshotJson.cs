@@ -135,6 +135,7 @@ public static class SnapshotJson
         typeof(ActorTimeoutEvent),
         typeof(TimerEvent),
         typeof(ErrorPlatformEvent),
+        typeof(RejectionEvent),
         typeof(RejectionActorEvent)
     ];
 
@@ -210,11 +211,22 @@ public static class SnapshotJson
                     GetString(element, nameof(ErrorActorEvent.SessionId)));
             }
 
-            // Its rejected event and reasons are events themselves, so they are read with the
-            // polymorphic options rather than the payload options.
+            // A rejection's rejected event and reasons are events themselves, so they are read
+            // with the polymorphic options rather than the payload options.
+            if (clrType == typeof(RejectionEvent))
+            {
+                var (evt, rejections) = ReadRejection(element, options);
+                return new RejectionEvent(evt, rejections);
+            }
+
             if (clrType == typeof(RejectionActorEvent))
             {
-                return ReadRejectionActorEvent(element, options);
+                var (evt, rejections) = ReadRejection(element, options);
+                return new RejectionActorEvent(
+                    GetString(element, nameof(RejectionActorEvent.ActorId)) ?? "",
+                    evt,
+                    rejections,
+                    GetString(element, nameof(RejectionActorEvent.SessionId)));
             }
 
             return (MachineEvent)element.Deserialize(clrType, payloadOptions)!;
@@ -226,9 +238,18 @@ public static class SnapshotJson
             writer.WriteString(TypeProperty, value.Type);
             writer.WriteString(Discriminator, value.GetType().Name);
 
-            if (value is RejectionActorEvent rejected)
+            if (value is RejectionEvent emitted)
             {
-                WriteRejectionActorEvent(writer, rejected, options);
+                WriteRejection(writer, emitted.Event, emitted.Rejections, options);
+            }
+            else if (value is RejectionActorEvent rejected)
+            {
+                writer.WriteString(nameof(RejectionActorEvent.ActorId), rejected.ActorId);
+                WriteRejection(writer, rejected.Event, rejected.Rejections, options);
+                if (rejected.SessionId is { } session)
+                {
+                    writer.WriteString(nameof(RejectionActorEvent.SessionId), session);
+                }
             }
             else if (value is ErrorActorEvent error)
             {
@@ -251,16 +272,16 @@ public static class SnapshotJson
             writer.WriteEndObject();
         }
 
-        private static void WriteRejectionActorEvent(
+        private static void WriteRejection(
             Utf8JsonWriter writer,
-            RejectionActorEvent value,
+            MachineEvent evt,
+            IReadOnlyList<TransitionRejection> rejections,
             JsonSerializerOptions options)
         {
-            writer.WriteString(nameof(RejectionActorEvent.ActorId), value.ActorId);
-            writer.WritePropertyName(nameof(RejectionActorEvent.Event));
-            JsonSerializer.Serialize(writer, value.Event, options);
-            writer.WriteStartArray(nameof(RejectionActorEvent.Rejections));
-            foreach (var rejection in value.Rejections)
+            writer.WritePropertyName(nameof(RejectionEvent.Event));
+            JsonSerializer.Serialize(writer, evt, options);
+            writer.WriteStartArray(nameof(RejectionEvent.Rejections));
+            foreach (var rejection in rejections)
             {
                 writer.WriteStartObject();
                 writer.WriteString(nameof(TransitionRejection.Source), rejection.Source);
@@ -275,20 +296,28 @@ public static class SnapshotJson
             }
 
             writer.WriteEndArray();
-            if (value.SessionId is { } session)
-            {
-                writer.WriteString(nameof(RejectionActorEvent.SessionId), session);
-            }
         }
 
-        private static RejectionActorEvent ReadRejectionActorEvent(JsonElement element, JsonSerializerOptions options)
+        private static (MachineEvent Event, List<TransitionRejection> Rejections) ReadRejection(
+            JsonElement element,
+            JsonSerializerOptions options)
         {
             MachineEvent ReadEvent(JsonElement e) =>
                 e.Deserialize<MachineEvent>(options)
                 ?? throw new InvalidSnapshotException("A rejected event cannot be null.");
 
+            // Restore holds a reason to the same invariant `Reject(...)` does: every reason has a
+            // type. An unregistered type still reads back as a `NamedEvent`.
+            MachineEvent ReadReason(JsonElement e)
+            {
+                var reason = ReadEvent(e);
+                return string.IsNullOrEmpty(reason.Type)
+                    ? throw new InvalidSnapshotException("Each persisted rejection reason requires a type.")
+                    : reason;
+            }
+
             var rejections = new List<TransitionRejection>();
-            if (element.TryGetProperty(nameof(RejectionActorEvent.Rejections), out var groups))
+            if (element.TryGetProperty(nameof(RejectionEvent.Rejections), out var groups))
             {
                 if (groups.ValueKind is not JsonValueKind.Array)
                 {
@@ -306,20 +335,17 @@ public static class SnapshotJson
                             "Each persisted rejection requires a nonempty 'Reasons' array.");
                     }
 
-                    var reasons = r.EnumerateArray().Select(ReadEvent).ToList();
+                    var reasons = r.EnumerateArray().Select(ReadReason).ToList();
                     rejections.Add(new TransitionRejection(
                         GetString(group, nameof(TransitionRejection.Source)) ?? "",
                         reasons));
                 }
             }
 
-            return new RejectionActorEvent(
-                GetString(element, nameof(RejectionActorEvent.ActorId)) ?? "",
-                element.TryGetProperty(nameof(RejectionActorEvent.Event), out var evt)
-                    ? ReadEvent(evt)
-                    : throw new InvalidSnapshotException("A persisted rejection event requires an 'Event'."),
-                rejections,
-                GetString(element, nameof(RejectionActorEvent.SessionId)));
+            var evt = element.TryGetProperty(nameof(RejectionEvent.Event), out var e)
+                ? ReadEvent(e)
+                : throw new InvalidSnapshotException("A persisted rejection event requires an 'Event'.");
+            return (evt, rejections);
         }
 
         private static string? GetString(JsonElement element, string name) =>

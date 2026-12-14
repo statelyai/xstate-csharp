@@ -494,6 +494,9 @@ public class RejectionTests
     [InlineData("""{"Rejections":[{"Source":"form","Reasons":[]}]}""")]
     [InlineData("""{"Rejections":[{"Source":"form","Reasons":"bad"}]}""")]
     [InlineData("""{"Rejections":[{"Source":"form"}]}""")]
+    [InlineData("""{"Rejections":[{"Source":"form","Reasons":[{}]}]}""")]
+    [InlineData("""{"Rejections":[{"Source":"form","Reasons":[{"type":""}]}]}""")]
+    [InlineData("""{"Rejections":[{"Source":"form","Reasons":[{"type":"","@event":"Unregistered"}]}]}""")]
     public void A_persisted_rejection_requires_nonempty_reasons(string rejections)
     {
         var options = SnapshotJson.DefaultOptions(typeof(EmailRequired));
@@ -503,6 +506,32 @@ public class RejectionTests
         valid["Rejections"] = JsonNode.Parse(rejections)!["Rejections"]!.DeepClone();
 
         Assert.Throws<InvalidSnapshotException>(() => JsonSerializer.Deserialize<MachineEvent>(valid.ToJsonString(), options));
+    }
+
+    [Fact]
+    public void A_persisted_reason_of_an_unregistered_type_reads_back_as_a_named_event()
+    {
+        var json = """{"type":"xstate.rejection.actor","@event":"RejectionActorEvent","ActorId":"form","Event":{"type":"submit"},"Rejections":[{"Source":"form","Reasons":[{"type":"email.required","@event":"Unregistered"}]}]}""";
+
+        var restored = Assert.IsType<RejectionActorEvent>(
+            JsonSerializer.Deserialize<MachineEvent>(json, SnapshotJson.DefaultOptions()));
+
+        Assert.Equal("email.required", Assert.IsType<NamedEvent>(Assert.Single(restored.Rejections[0].Reasons)).Type);
+    }
+
+    [Fact]
+    public void A_persisted_rejection_event_reason_keeps_its_type()
+    {
+        var options = SnapshotJson.DefaultOptions(typeof(EmailRequired));
+        var inner = new RejectionEvent(Ev("submit"), [new TransitionRejection("form", [new EmailRequired()])]);
+        var rejection = new RejectionActorEvent("form", Ev("submit"), [new TransitionRejection("form", [inner])], "s1");
+
+        var restored = JsonSerializer.Deserialize<MachineEvent>(
+            JsonSerializer.Serialize<MachineEvent>(rejection, options), options);
+
+        Assert.Equal(rejection, restored);
+        Assert.IsType<RejectionEvent>(
+            Assert.Single(Assert.IsType<RejectionActorEvent>(restored).Rejections[0].Reasons));
     }
 
     [Fact]
