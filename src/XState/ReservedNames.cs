@@ -62,7 +62,7 @@ internal static class ReservedNames
         string[] suffixed =
         [
             "xstate.done.actor", "xstate.error.actor", "xstate.done.state", "xstate.after",
-            "xstate.timeout.actor", "xstate.snapshot", "xstate.timeout",
+            "xstate.timeout.actor", "xstate.snapshot", "xstate.timeout", RejectionActor,
         ];
 
         foreach (var prefix in suffixed)

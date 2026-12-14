@@ -288,15 +288,25 @@ public static class SnapshotJson
                 ?? throw new InvalidSnapshotException("A rejected event cannot be null.");
 
             var rejections = new List<TransitionRejection>();
-            if (element.TryGetProperty(nameof(RejectionActorEvent.Rejections), out var groups) &&
-                groups.ValueKind is JsonValueKind.Array)
+            if (element.TryGetProperty(nameof(RejectionActorEvent.Rejections), out var groups))
             {
+                if (groups.ValueKind is not JsonValueKind.Array)
+                {
+                    throw new InvalidSnapshotException("A persisted rejection event's 'Rejections' must be an array.");
+                }
+
                 foreach (var group in groups.EnumerateArray())
                 {
-                    var reasons = group.TryGetProperty(nameof(TransitionRejection.Reasons), out var r) &&
-                                  r.ValueKind is JsonValueKind.Array
-                        ? r.EnumerateArray().Select(ReadEvent).ToList()
-                        : [];
+                    if (group.ValueKind is not JsonValueKind.Object ||
+                        !group.TryGetProperty(nameof(TransitionRejection.Reasons), out var r) ||
+                        r.ValueKind is not JsonValueKind.Array ||
+                        r.GetArrayLength() == 0)
+                    {
+                        throw new InvalidSnapshotException(
+                            "Each persisted rejection requires a nonempty 'Reasons' array.");
+                    }
+
+                    var reasons = r.EnumerateArray().Select(ReadEvent).ToList();
                     rejections.Add(new TransitionRejection(
                         GetString(group, nameof(TransitionRejection.Source)) ?? "",
                         reasons));

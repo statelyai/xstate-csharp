@@ -536,10 +536,7 @@ internal sealed class JsonMachineReader<TContext>
                     "objects with a nonempty string type.");
             }
 
-            foreach (var property in reason.EnumerateObject())
-            {
-                JsonConfig.RejectExpression(property.Value, $"{reasonPath}.{property.Name}", _machineId);
-            }
+            JsonConfig.RejectExpressionDeep(reason, reasonPath, _machineId);
 
             reasons.Add(new NamedEvent(type, reason.Clone()));
         }

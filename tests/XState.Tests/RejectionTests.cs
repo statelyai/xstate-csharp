@@ -475,6 +475,34 @@ public class RejectionTests
     {
         Assert.Throws<NotSupportedException>(() => MachineConfig.FromJson(
             """{ "on": { "go": { "reject": [{ "type": "blocked", "count": { "@expr": "context.count" } }] } } }"""));
+        Assert.Throws<NotSupportedException>(() => MachineConfig.FromJson(
+            """{ "on": { "go": { "reject": [{ "type": "blocked", "details": { "items": [{ "@expr": "context.count" }] } }] } } }"""));
+    }
+
+    [Fact]
+    public void A_suffixed_child_rejection_key_is_obsolete()
+    {
+        Assert.Throws<ArgumentException>(() => Machine.Create("m")
+            .Root(r => r.On("xstate.rejection.actor.form", t => t.Target("#m")))
+            .Build());
+        Assert.ThrowsAny<Exception>(() => MachineConfig.FromJson(
+            """{ "id": "m", "on": { "xstate.rejection.actor.form": {} } }"""));
+    }
+
+    [Theory]
+    [InlineData("""{"Rejections":"bad"}""")]
+    [InlineData("""{"Rejections":[{"Source":"form","Reasons":[]}]}""")]
+    [InlineData("""{"Rejections":[{"Source":"form","Reasons":"bad"}]}""")]
+    [InlineData("""{"Rejections":[{"Source":"form"}]}""")]
+    public void A_persisted_rejection_requires_nonempty_reasons(string rejections)
+    {
+        var options = SnapshotJson.DefaultOptions(typeof(EmailRequired));
+        var valid = JsonNode.Parse(JsonSerializer.Serialize<MachineEvent>(
+            new RejectionActorEvent("form", Ev("submit"), [new TransitionRejection("form", [new EmailRequired()])], "s1"),
+            options))!.AsObject();
+        valid["Rejections"] = JsonNode.Parse(rejections)!["Rejections"]!.DeepClone();
+
+        Assert.Throws<InvalidSnapshotException>(() => JsonSerializer.Deserialize<MachineEvent>(valid.ToJsonString(), options));
     }
 
     [Fact]

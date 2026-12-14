@@ -420,6 +420,24 @@ public class BetaSyncParallelTests
     // --- Invoke input ---
 
     [Fact]
+    public void An_aborted_invoke_keeps_the_start_of_a_replacement_spawned_by_entry()
+    {
+        var machine = Machine.Create("replace")
+            .Root(r => r
+                .Entry(new StopChildAction<Unit>(_ => "worker"))
+                .Entry(new SpawnAction<Unit>(new WaiterLogic(), Id: "worker"))
+                .Invoke(new WaiterLogic(), id: "worker", input: _ => throw new SpawnAbortedException()))
+            .Build();
+
+        var (state, effects) = machine.GetInitialState();
+
+        var child = Assert.Single(state.Children);
+        var spawn = Assert.Single(effects.OfType<SpawnEffect>());
+        Assert.Equal(child.Incarnation, spawn.Incarnation);
+        Assert.Equal("worker", Assert.Single(effects.OfType<StartEffect>()).Id);
+    }
+
+    [Fact]
     public void Invoke_input_sees_the_entry_context_update()
     {
         var machine = Machine.Create<Consent>("consent")

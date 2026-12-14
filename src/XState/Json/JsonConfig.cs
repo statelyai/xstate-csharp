@@ -53,6 +53,31 @@ internal static partial class JsonConfig
         }
     }
 
+    /// <summary><see cref="RejectExpression"/> applied to every object and array element below <paramref name="element"/>.</summary>
+    internal static void RejectExpressionDeep(JsonElement element, string path, string machineId)
+    {
+        RejectExpression(element, path, machineId);
+
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    RejectExpressionDeep(property.Value, $"{path}.{property.Name}", machineId);
+                }
+
+                break;
+            case JsonValueKind.Array:
+                var index = 0;
+                foreach (var item in element.EnumerateArray())
+                {
+                    RejectExpressionDeep(item, $"{path}[{index++}]", machineId);
+                }
+
+                break;
+        }
+    }
+
     /// <summary>
     /// Shallow-merges <paramref name="patch"/> into <paramref name="target"/>, mirroring the
     /// <c>Object.assign</c> that v6's <c>@xstate.assign</c> and transition <c>context</c> perform.

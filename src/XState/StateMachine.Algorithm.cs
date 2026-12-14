@@ -544,8 +544,12 @@ public sealed partial class StateMachine<TContext>
             {
                 // The resolver refused the invocation: no child, no timeout (SCXML §6.4).
                 aborted.Add(index);
-                run.Children.RemoveAll(c => c.Id == spawned.Id && c.Incarnation == spawned.Incarnation);
-                run.DeferredStarts.Remove(spawned.Id);
+                // An entry action may have stopped this child and spawned a replacement under the
+                // same id; that replacement keeps its pending start.
+                if (run.Children.RemoveAll(c => c.Id == spawned.Id && c.Incarnation == spawned.Incarnation) > 0)
+                {
+                    run.DeferredStarts.Remove(spawned.Id);
+                }
                 continue;
             }
 

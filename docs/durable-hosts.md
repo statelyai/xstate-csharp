@@ -93,7 +93,7 @@ and leaves the rest throwing. It suits tests and hosts whose actions are genuine
 | `ScheduleTimer` | `scheduleTimer` | Arm a logical timer on an actor. |
 | `CancelTimer` | `cancelTimer` | Cancel one. |
 | `DeadLetter` | `deadLetter` | An event was rejected at the actor boundary and never delivered. |
-| `EmitEvent` | `emitEvent` | Emit an event to the actor's subscribers. |
+| `EmitEvent` | `emitEvent` | Emit an event to the actor's subscribers. Required if the machine emits events or has `Reject` transitions, which emit `xstate.rejection`. |
 | `ExecuteAction` | `executeAction` | Run one action. Required. |
 | `WaitForEvent` | `waitForEvent` | Park until the next root event. Required. |
 

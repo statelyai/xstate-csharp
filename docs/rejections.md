@@ -116,6 +116,8 @@ var form = Machine.Create("form")
     .Root(r => r.On("submit", t => t.Reject(new EmailRequired())))
     .Build();
 
+var received = new List<RejectionActorEvent>();
+
 var parent = Machine.Create("parent")
     .Actor("form", form)
     .Root(r => r.Invoke(
@@ -161,9 +163,9 @@ passing guard with `reject` consumes the event and skips later branches and pare
 ```
 
 Each reason becomes a `NamedEvent` whose `Data` is the whole reason object as a `JsonElement`.
-`reject` must be a nonempty array of objects with a string `type`. A rejecting branch cannot also
+`reject` must be a nonempty array of objects with a nonempty string `type`. A rejecting branch cannot also
 declare `target`, `context`, `actions`, `input` or `reenter`. Reason payloads cannot contain
-`@expr` or `@code` values. An invoke reads `onRejection` like `onSnapshot`.
+`@expr` or `@code` values at any depth. An invoke reads `onRejection` like `onSnapshot`.
 
 `MachineConfig.ToJson` writes fixed reasons of a builder machine as a `reject` array, and computed
 reasons as an opaque `@code` marker.
