@@ -1,5 +1,8 @@
 # XState for .NET
 
+> [!IMPORTANT]
+> **This repository has moved.** XState for C# now lives in the [`csharp/`](https://github.com/statelyai/xstate/tree/next/csharp) folder of the [statelyai/xstate](https://github.com/statelyai/xstate) monorepo, with its full history. Open new issues and pull requests there. This repository is kept for reference and no longer receives updates.
+
 State machines and statecharts for .NET. A port of [XState](https://github.com/statelyai/xstate) (v6 semantics) by the author of XState.
 
 - **`XState`**: zero-dependency pure interpreter core: `(machine, state, event) => (nextState, effects)`
